@@ -38,6 +38,9 @@ fun VideoSurfaceView(
         factory = { ctx ->
             SurfaceView(ctx).also {
                 it.holder.addCallback(callbacks)
+                // SurfaceView creates its surface in pre-draw, which never comes if compose laid it out
+                // on an otherwise static screen (e.g. second sender joining split screen)
+                it.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.post { v.rootView.invalidate() } }
             }
         },
         modifier = if (applyAspectRatio) {
