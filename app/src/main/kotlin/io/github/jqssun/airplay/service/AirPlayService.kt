@@ -63,6 +63,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -87,6 +88,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     val videoRenderer = VideoRenderer(this)
     val audioRenderer = AudioRenderer()
+    private val _split = MutableStateFlow<SplitReceiver?>(null)
+    val split = _split.asStateFlow()
+    @Volatile private var _splitSurface: Surface? = null
     private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val airPlayVideoPlayer by lazy { AirPlayVideoPlayer(this) }
     val videoDownloader by lazy { VideoDownloader(this) }
@@ -330,7 +334,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         lifecycleScope.launch {
             prefs.audioConfigFlow()
                 .debounce(AUDIO_CONFIG_DEBOUNCE_MS)
-                .collect { audioRenderer.updateConfig(it) }
+                .collect {
+                    audioRenderer.updateConfig(it)
+                    _split.value?.audioRenderer?.updateConfig(it)
+                }
         }
         lifecycleScope.launch {
             prefs.observe { this[Prefs.SYNC_CLIENT_VOLUME] }.collect {
@@ -344,6 +351,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
                 .filter { Prefs.all[it]?.restart == true }
                 .debounce(SERVER_RESTART_DEBOUNCE_MS)
                 .collect { _restartServer() }
+        }
+        lifecycleScope.launch {
+            combine(_split, _connectionCount) { s, n -> s to (n > 0) }.collect { (s, busy) -> s?.setMuted(busy) }
         }
     }
 
@@ -367,7 +377,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _failStart()
             return
         }
-        val effectiveName = prefs[Prefs.SERVER_NAME].ifBlank { Prefs.SERVER_NAME.def }
+        val baseName = prefs[Prefs.SERVER_NAME].ifBlank { Prefs.SERVER_NAME.def }
+        val splitScreen = prefs[Prefs.SPLIT_SCREEN]
+        val effectiveName = if (splitScreen) getString(R.string.split_name_left, baseName) else baseName
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "airplay:server").apply { acquire() }
@@ -397,33 +409,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
         // apply settings from preferences
         val maxFps = prefs[Prefs.MAX_FPS]
-        val overscanned = prefs[Prefs.OVERSCANNED]
-        val audioLatencyMs = prefs[Prefs.AUDIO_LATENCY_MS]
         val (reqW, reqH) = _displaySize(clamp = false)
         val h265 = videoRenderer.selectDecoders(reqW, reqH, maxFps, Prefs.forced(prefs[Prefs.H265]))
-        val alac = prefs[Prefs.ALAC_ENABLED]
-        val aac = prefs[Prefs.AAC_ENABLED]
-
-        videoRenderer.enforceSdr = prefs[Prefs.ENFORCE_SDR]
-        videoRenderer.keyAllowFrameDrop = prefs[Prefs.KEY_ALLOW_FRAME_DROP]
-        videoRenderer.selector.maxOperatingRate = Prefs.forced(prefs[Prefs.OPERATING_RATE])
-        videoRenderer.benchmarkLog = prefs[Prefs.BENCHMARK_LOG]
-        videoRenderer.benchmarkLogCallback = { msg -> logCallback?.invoke(msg) }
-        videoRenderer.scheduledOutputBufferRelease = prefs[Prefs.SCHEDULED_OUTPUT_BUFFER_RELEASE]
-        NativeBridge.nativeSetH265Enabled(nativeHandle, h265)
-        NativeBridge.nativeSetCodecs(nativeHandle, alac, aac)
-        val advertiseVideo = prefs[Prefs.ADVERTISE_VIDEO]
-        val advertiseMirroring = prefs[Prefs.ADVERTISE_MIRRORING]
-        val advertiseAudio = prefs[Prefs.ADVERTISE_AUDIO]
-        NativeBridge.nativeSetHlsEnabled(nativeHandle, advertiseVideo)
-        NativeBridge.nativeSetLang(nativeHandle, ConfigurationCompat.getLocales(resources.configuration).toLanguageTags().replace(',', ':'))
-        NativeBridge.nativeSetFeature(nativeHandle, NativeBridge.FT_MIRROR, advertiseMirroring)
-        NativeBridge.nativeSetFeature(nativeHandle, NativeBridge.FT_AUDIO, advertiseAudio)
-        NativeBridge.nativeSetPlist(nativeHandle, "maxFPS", maxFps)
-        NativeBridge.nativeSetPlist(nativeHandle, "overscanned", if (overscanned) 1 else 0)
-        if (audioLatencyMs >= 0) {
-            NativeBridge.nativeSetPlist(nativeHandle, "audio_delay_micros", audioLatencyMs * 1000)
-        }
+        _configureRenderer(videoRenderer)
+        _configureNative(nativeHandle, h265, hls = prefs[Prefs.ADVERTISE_VIDEO])
 
         // set display params
         lastOrientation = resources.configuration.orientation
@@ -442,15 +431,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         }
 
         // register mdns services
-        val raopTxt = NativeBridge.nativeGetRaopTxtRecords(nativeHandle) ?: emptyMap()
-        val airplayTxt = NativeBridge.nativeGetAirplayTxtRecords(nativeHandle) ?: emptyMap()
-        val raopName = NativeBridge.nativeGetRaopServiceName(nativeHandle) ?: "AirPlay"
-        val resolvedName = NativeBridge.nativeGetServerName(nativeHandle) ?: effectiveName
-
-        val services = buildList {
-            if (advertiseAudio) add(MdnsService(raopName, "_raop._tcp", port, raopTxt))
-            add(MdnsService(resolvedName, "_airplay._tcp", port, airplayTxt))
-        }
+        val services = _mdnsServices(nativeHandle, port, effectiveName) +
+            if (splitScreen) _startSplit(getString(R.string.split_name_right, baseName), hwAddr, port + 1) else emptyList()
         if (prefs[Prefs.USB_ONLY]) {
             usbAdvertiser = UsbMdnsAdvertiser(services) { iface, addr ->
                 log(if (iface == null) "USB link down" else "USB link up on $iface (${addr?.hostAddress})")
@@ -465,6 +447,92 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         }
         promoteToForeground()
         log("Server started on port $port")
+    }
+
+    private fun _configureRenderer(r: VideoRenderer) {
+        r.enforceSdr = prefs[Prefs.ENFORCE_SDR]
+        r.keyAllowFrameDrop = prefs[Prefs.KEY_ALLOW_FRAME_DROP]
+        r.selector.maxOperatingRate = Prefs.forced(prefs[Prefs.OPERATING_RATE])
+        r.benchmarkLog = prefs[Prefs.BENCHMARK_LOG]
+        r.benchmarkLogCallback = { msg -> logCallback?.invoke(msg) }
+        r.scheduledOutputBufferRelease = prefs[Prefs.SCHEDULED_OUTPUT_BUFFER_RELEASE]
+    }
+
+    private fun _configureNative(handle: Long, h265: Boolean, hls: Boolean) {
+        NativeBridge.nativeSetH265Enabled(handle, h265)
+        NativeBridge.nativeSetCodecs(handle, prefs[Prefs.ALAC_ENABLED], prefs[Prefs.AAC_ENABLED])
+        NativeBridge.nativeSetHlsEnabled(handle, hls)
+        NativeBridge.nativeSetLang(handle, ConfigurationCompat.getLocales(resources.configuration).toLanguageTags().replace(',', ':'))
+        NativeBridge.nativeSetFeature(handle, NativeBridge.FT_MIRROR, prefs[Prefs.ADVERTISE_MIRRORING])
+        NativeBridge.nativeSetFeature(handle, NativeBridge.FT_AUDIO, prefs[Prefs.ADVERTISE_AUDIO])
+        NativeBridge.nativeSetPlist(handle, "maxFPS", prefs[Prefs.MAX_FPS])
+        NativeBridge.nativeSetPlist(handle, "overscanned", if (prefs[Prefs.OVERSCANNED]) 1 else 0)
+        val audioLatencyMs = prefs[Prefs.AUDIO_LATENCY_MS]
+        if (audioLatencyMs >= 0) {
+            NativeBridge.nativeSetPlist(handle, "audio_delay_micros", audioLatencyMs * 1000)
+        }
+    }
+
+    private fun _mdnsServices(handle: Long, port: Int, name: String) = buildList {
+        val raopTxt = NativeBridge.nativeGetRaopTxtRecords(handle) ?: emptyMap()
+        val airplayTxt = NativeBridge.nativeGetAirplayTxtRecords(handle) ?: emptyMap()
+        val raopName = NativeBridge.nativeGetRaopServiceName(handle) ?: "AirPlay"
+        if (prefs[Prefs.ADVERTISE_AUDIO]) add(MdnsService(raopName, "_raop._tcp", port, raopTxt))
+        add(MdnsService(NativeBridge.nativeGetServerName(handle) ?: name, "_airplay._tcp", port, airplayTxt))
+    }
+
+    // a failure here leaves the main receiver running on its own
+    private fun _startSplit(name: String, mainHwAddr: ByteArray, requestedPort: Int): List<MdnsService> {
+        val receiver = SplitReceiver(
+            this,
+            log = ::log,
+            onConnected = { if (shouldLaunchOnConnect()) launchMainActivity() },
+            onPin = { pin -> if (pin == null) clearPin() else onDisplayPin(pin) },
+        )
+        // senders tell receivers apart by device id and key, so neither may be shared
+        val hwAddr = mainHwAddr.copyOf().also {
+            it[0] = ((it[0].toInt() or 0x02) and 0xFE).toByte()
+            it[5] = (it[5].toInt() xor 0x01).toByte()
+        }
+        val handle = NativeBridge.nativeInit(receiver, hwAddr, name,
+            filesDir.resolve("airplay_split.pem").absolutePath,
+            prefs[Prefs.ALLOW_NEW_CONN], prefs[Prefs.REQUIRE_PIN])
+        if (handle == 0L) {
+            log("Split receiver init failed")
+            return emptyList()
+        }
+        receiver.audioRenderer.updateConfig(audioRenderer.config)
+        receiver.attach(handle)
+
+        val fps = prefs[Prefs.MAX_FPS]
+        val (reqW, reqH) = _displaySize(clamp = false)
+        val h265 = receiver.videoRenderer.selectDecoders(reqW, reqH, fps, Prefs.forced(prefs[Prefs.H265]))
+        _configureRenderer(receiver.videoRenderer)
+        _configureNative(handle, h265, hls = false)
+        val (w, h) = _displaySize()
+        NativeBridge.nativeSetDisplaySize(handle, w, h, fps)
+
+        val port = NativeBridge.nativeStart(handle, requestedPort)
+        if (port < 0) {
+            log("Split receiver failed to start on port $requestedPort")
+            receiver.release()
+            return emptyList()
+        }
+        _splitSurface?.let(receiver.videoRenderer::setSurface)
+        receiver.setMuted(_connectionCount.value > 0)
+        _split.value = receiver
+        log("Split receiver started on port $port")
+        return _mdnsServices(handle, port, name)
+    }
+
+    fun setSplitSurface(surface: Surface) {
+        _splitSurface = surface
+        _split.value?.videoRenderer?.setSurface(surface)
+    }
+
+    fun clearSplitSurface(surface: Surface) {
+        if (_splitSurface === surface) _splitSurface = null
+        _split.value?.videoRenderer?.clearSurface(surface)
     }
 
     private fun _orientationFollowsDevice(): Boolean =
@@ -497,6 +565,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         if (!_orientationFollowsDevice()) return
         val (w, h) = _displaySize()
         NativeBridge.nativeSetDisplaySize(nativeHandle, w, h, prefs[Prefs.MAX_FPS])
+        _split.value?.setDisplaySize(w, h, prefs[Prefs.MAX_FPS])
         log("Advertising ${w}x${h} from next session")
     }
 
@@ -532,6 +601,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     private fun _shutdown() {
+        _split.value?.release()
+        _split.value = null
         audioRenderer.detachEngine()
         if (nativeHandle != 0L) {
             NativeBridge.nativeStop(nativeHandle)
@@ -1198,5 +1269,6 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         private fun _dbToFrac(db: Float) = if (db <= -144f) 0f else ((db + 30f) / 30f).coerceIn(0f, 1f)
         private fun _fracToDb(frac: Float) = if (frac <= 0f) -144f else -30f + 30f * frac
         private fun _clientGain(frac: Float) = if (frac <= 0f) 0f else 10f.pow(_fracToDb(frac) / 20f)
+        fun dbToGain(db: Float) = _clientGain(_dbToFrac(db))
     }
 }

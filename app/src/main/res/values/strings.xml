@@ -94,6 +94,10 @@
     <string name="setting_run_in_background_desc">Keep the server running after leaving the app</string>
 
     <!-- Settings: Connection -->
+    <string name="setting_split_screen">Split screen</string>
+    <string name="setting_split_screen_desc">Appear as two receivers so two senders can mirror side by side</string>
+    <string name="split_name_left">%1$s Left</string>
+    <string name="split_name_right">%1$s Right</string>
     <string name="setting_require_pin">Require PIN (Beta)</string>
     <string name="setting_require_pin_desc">Require 4-digit PIN for each new connection</string>
     <string name="setting_allow_new_conn">Allow new connections</string>

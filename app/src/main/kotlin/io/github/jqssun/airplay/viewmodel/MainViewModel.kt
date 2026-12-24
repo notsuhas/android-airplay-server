@@ -188,6 +188,12 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     private val _mirroringActive = MutableStateFlow(false)
     val mirroringActive: StateFlow<Boolean> = _mirroringActive.asStateFlow()
 
+    private val _splitMirroring = MutableStateFlow(false)
+    val splitMirroring: StateFlow<Boolean> = _splitMirroring.asStateFlow()
+
+    private val _splitAspect = MutableStateFlow(16f / 9f)
+    val splitAspect: StateFlow<Float> = _splitAspect.asStateFlow()
+
     private val _trackInfo = MutableStateFlow(TrackInfo())
     val trackInfo: StateFlow<TrackInfo> = _trackInfo.asStateFlow()
 
@@ -284,6 +290,14 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         service?.clearVideoSurface(surface)
     }
 
+    fun onSplitSurfaceAvailable(surface: Surface) {
+        service?.setSplitSurface(surface)
+    }
+
+    fun onSplitSurfaceDestroyed(surface: Surface) {
+        service?.clearSplitSurface(surface)
+    }
+
     fun onVideoPlaybackSurfaceAvailable(surface: Surface) {
         service?.setVideoPlaybackSurface(surface)
     }
@@ -377,7 +391,10 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     fun updateFromService() {
         service?.let {
             _serverState.value = it.serverState.value
-            _connectionCount.value = it.connectionCount.value
+            val split = it.split.value
+            _splitMirroring.value = split?.mirroringActive?.value == true
+            _splitAspect.value = split?.videoAspect?.value ?: (16f / 9f)
+            _connectionCount.value = it.connectionCount.value + (split?.connectionCount?.value ?: 0)
             _videoAspect.value = it.videoAspect.value
             _videoResolution.value = it.videoResolution.value
             _audioOnly.value = it.audioOnly.value

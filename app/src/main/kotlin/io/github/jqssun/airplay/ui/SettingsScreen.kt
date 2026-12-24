@@ -54,6 +54,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val overscanned by viewModel.pref(Prefs.OVERSCANNED).collectAsState()
     val requirePin by viewModel.pref(Prefs.REQUIRE_PIN).collectAsState()
     val allowNewConn by viewModel.pref(Prefs.ALLOW_NEW_CONN).collectAsState()
+    val splitScreen by viewModel.pref(Prefs.SPLIT_SCREEN).collectAsState()
     val usbOnly by viewModel.pref(Prefs.USB_ONLY).collectAsState()
     val autoStart by viewModel.pref(Prefs.AUTO_START).collectAsState()
     val bootAutoStart by viewModel.pref(Prefs.BOOT_AUTO_START).collectAsState()
@@ -127,6 +128,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 true to stringResource(R.string.chip_usb_only),
             ),
             onValueChange = { viewModel.set(Prefs.USB_ONLY, it) }
+        )
+
+        SettingSwitch(
+            title = stringResource(R.string.setting_split_screen),
+            description = stringResource(R.string.setting_split_screen_desc),
+            checked = splitScreen,
+            onCheckedChange = { viewModel.set(Prefs.SPLIT_SCREEN, it) }
         )
 
         SettingSwitch(

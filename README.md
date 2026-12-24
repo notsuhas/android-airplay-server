@@ -27,6 +27,7 @@ A fully featured free and open-source implementation of AirPlay for Android that
 - Music playback with track information, cover art, and remote controls
 - Support for Android TV with directional pad navigation and seeking controls
 - Support for Picture-in-Picture, automatic resolution and mode switching
+- Split screen: two devices mirroring side by side
 - Optional PIN authentication
 - Video resolution, overscan, and frame rate control
 - Audio latency control and support for software decoder fallback
@@ -36,6 +37,15 @@ A fully featured free and open-source implementation of AirPlay for Android that
 
 > [!WARNING]
 > DRM content (e.g. from the Apple TV application) is not supported.
+
+## Split screen
+
+Turn on **Settings > Connection > Split screen**, or set `split_screen` to `true` over ADB. The receiver then appears twice, as `<server name> Left` and `<server name> Right`, and each sender picks a side. A lone sender gets the whole screen.
+
+- Audio plays from the left sender while one is connected, otherwise from the right
+- The right side supports screen mirroring only; AirPlay video and music go to the left
+- The right side listens on the port after the configured server port
+- The device needs a hardware decoder that can run two sessions at once
 
 ## Configure from ADB
 

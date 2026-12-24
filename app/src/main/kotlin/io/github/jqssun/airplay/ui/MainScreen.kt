@@ -104,16 +104,34 @@ fun MainScreen(
     val videoPlaybackActive by viewModel.videoPlaybackActive.collectAsState()
     val videoSessionPending by viewModel.videoSessionPending.collectAsState()
     val mirroringActive by viewModel.mirroringActive.collectAsState()
+    val splitMirroring by viewModel.splitMirroring.collectAsState()
     val autoFullscreen by viewModel.pref(Prefs.AUTO_FULLSCREEN).collectAsState()
 
     // don't use movableContentOf: moving AndroidView across subcomposition boundaries makes it crash on reparent
     val video: @Composable () -> Unit = {
         val aspect by viewModel.videoAspect.collectAsState()
-        VideoSurfaceView(
-            onSurfaceAvailable = onSurfaceAvailable,
-            onSurfaceDestroyed = onSurfaceDestroyed,
-            aspectRatio = aspect
-        )
+        val splitAspect by viewModel.splitAspect.collectAsState()
+        // a lone sender gets the whole width
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (mirroringActive || !splitMirroring) {
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    VideoSurfaceView(
+                        onSurfaceAvailable = onSurfaceAvailable,
+                        onSurfaceDestroyed = onSurfaceDestroyed,
+                        aspectRatio = aspect
+                    )
+                }
+            }
+            if (splitMirroring) {
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    VideoSurfaceView(
+                        onSurfaceAvailable = { viewModel.onSplitSurfaceAvailable(it) },
+                        onSurfaceDestroyed = { viewModel.onSplitSurfaceDestroyed(it) },
+                        aspectRatio = splitAspect
+                    )
+                }
+            }
+        }
     }
 
     // fullscreen only once mirroring reports a size: connections rise before the kind is known
@@ -124,6 +142,10 @@ fun MainScreen(
         if (justStarted && !audioOnly && !videoPlaybackActive && autoFullscreen && pin == null) {
             fullscreen = true
         }
+    }
+
+    LaunchedEffect(splitMirroring) {
+        if (splitMirroring && !videoPlaybackActive && autoFullscreen && pin == null) fullscreen = true
     }
 
     // manual fullscreen over the idle preview is deliberate; only undo on disconnect
@@ -605,7 +627,9 @@ private fun OverviewContent(
     val serverName by viewModel.pref(Prefs.SERVER_NAME).collectAsState()
     val videoResolution by viewModel.videoResolution.collectAsState()
     val idlePreview by viewModel.pref(Prefs.IDLE_PREVIEW).collectAsState()
-    val mirroringActive by viewModel.mirroringActive.collectAsState()
+    val mainMirroring by viewModel.mirroringActive.collectAsState()
+    val splitMirroring by viewModel.splitMirroring.collectAsState()
+    val mirroringActive = mainMirroring || splitMirroring
     val videoPlaybackActive by viewModel.videoPlaybackActive.collectAsState()
     val debugEnabled by viewModel.pref(Prefs.DEBUG_ENABLED).collectAsState()
     val debugInfo by viewModel.debugInfo.collectAsState()

@@ -113,5 +113,7 @@ object Prefs {
     val ADVERTISE_MIRRORING = bool("advertise_mirroring", true, restart = true)
     val ADVERTISE_AUDIO = bool("advertise_audio", true, restart = true)
     val LAUNCH_ON_CONNECT = bool("launch_on_connect", true)
+    // second receiver beside the main one, each sender gets half the screen
+    val SPLIT_SCREEN = bool("split_screen", false, restart = true)
     val USB_ONLY = bool("usb_only", false, restart = true)
 }
