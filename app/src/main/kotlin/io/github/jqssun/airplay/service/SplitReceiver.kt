@@ -16,7 +16,8 @@ import kotlinx.coroutines.flow.asStateFlow
 class SplitReceiver(
     ctx: Context,
     private val log: (String) -> Unit,
-    private val onConnected: () -> Unit,
+    private val onUse: () -> Unit,
+    private val onIdle: () -> Unit,
     private val onPin: (String?) -> Unit,
 ) : RaopCallbackHandler, LogListener {
 
@@ -85,11 +86,13 @@ class SplitReceiver(
             _videoAspect.value = w / h
             videoRenderer.setResolution(w.toInt(), h.toInt())
             _mirroringActive.value = true
+            onUse()
         }
         log("[split] Video size: ${srcW}x${srcH} -> ${w}x${h}")
     }
 
     override fun onMirrorRunning(running: Boolean) {
+        if (running) onUse()
         if (running) videoRenderer.startSession() else {
             videoRenderer.stopSession()
             _mirroringActive.value = false
@@ -97,6 +100,7 @@ class SplitReceiver(
     }
 
     override fun onAudioFormat(ct: Int, spf: Int, usingScreen: Boolean) {
+        onUse()
         onPin(null)
         audioRenderer.start()
         audioRenderer.setFormat(ct, spf)
@@ -107,10 +111,8 @@ class SplitReceiver(
     override fun onClientVolumeQuery(): Float = 0f
 
     override fun onConnectionInit() {
-        val first = _connectionCount.value == 0
         _connectionCount.value++
         log("[split] Sender connected (${_connectionCount.value})")
-        if (first) onConnected()
     }
 
     override fun onConnectionDestroy() {
@@ -119,6 +121,7 @@ class SplitReceiver(
             audioRenderer.stop()
             _mirroringActive.value = false
         }
+        onIdle()
         log("[split] Sender disconnected (${_connectionCount.value})")
     }
 

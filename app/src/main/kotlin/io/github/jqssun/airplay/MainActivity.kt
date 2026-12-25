@@ -24,11 +24,14 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.jqssun.airplay.service.AirPlayService
 import io.github.jqssun.airplay.ui.MainScreen
+import io.github.jqssun.airplay.ui.isTvDevice
 import io.github.jqssun.airplay.ui.theme.AirPlayTheme
 import io.github.jqssun.airplay.viewmodel.LocalNetworkAccess
 import io.github.jqssun.airplay.viewmodel.MainViewModel
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -37,6 +40,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
     private var service: AirPlayService? = null
+    private var closeWhenDone: Job? = null
     val isInPip = mutableStateOf(false)
     private val logCallback: (String) -> Unit = { viewModel.addLog(it) }
     private val pinCallback: (String?) -> Unit = { viewModel.showPin(it) }
@@ -50,8 +54,10 @@ class MainActivity : ComponentActivity() {
             viewModel.bindService(svc)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) _refreshForeground()
             _autoStart()
+            _closeWhenDone(svc)
         }
         override fun onServiceDisconnected(name: ComponentName?) {
+            closeWhenDone?.cancel()
             service = null
             viewModel.unbindService()
         }
@@ -132,6 +138,33 @@ class MainActivity : ComponentActivity() {
         }
     }
     
+    /** On a TV this screen is only for mirroring: once the last sender is gone, it makes way for what was there before. */
+    private fun _closeWhenDone(svc: AirPlayService) {
+        closeWhenDone?.cancel()
+        if (!isTvDevice()) return
+        closeWhenDone = lifecycleScope.launch {
+            var used = false
+            svc.inUse.collectLatest { inUse ->
+                if (inUse) {
+                    used = true
+                } else if (used) {
+                    delay(CLOSE_DELAY_MS) // a sender that drops and comes straight back keeps the screen
+                    _closeIfIdle()
+                }
+            }
+        }
+    }
+
+    /** Takes the screen off the stack, so Back in another app never lands on it. The receiver keeps running. */
+    private fun _closeIfIdle() {
+        val svc = service ?: return
+        if (!isTvDevice() || isFinishing || isChangingConfigurations) return
+        if (!viewModel.pref(Prefs.RUN_IN_BACKGROUND).value) return
+        if (svc.serverState.value != AirPlayService.ServerState.RUNNING) return
+        if (svc.inUse.value) return
+        finishAndRemoveTask()
+    }
+
     private fun _refreshForeground() {
         if (service?.serverState?.value == AirPlayService.ServerState.RUNNING) {
             startService(Intent(this, AirPlayService::class.java))
@@ -205,6 +238,7 @@ class MainActivity : ComponentActivity() {
             viewModel.connectionCount.value == 0) {
             viewModel.stopServer()
         }
+        _closeIfIdle()
     }
 
     override fun onDestroy() {
@@ -214,5 +248,9 @@ class MainActivity : ComponentActivity() {
         }
         unbindService(connection)
         super.onDestroy()
+    }
+
+    private companion object {
+        const val CLOSE_DELAY_MS = 4_000L
     }
 }

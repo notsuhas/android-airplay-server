@@ -42,6 +42,10 @@ A fully featured free and open-source implementation of AirPlay for Android that
 
 Turn on **Settings > Connection > Split screen**, or set `split_screen` to `true` over ADB. The receiver then appears twice, as `<server name> Left` and `<server name> Right`, and each sender picks a side. A lone sender gets the whole screen.
 
+## On a TV
+
+The screen opens when a sender starts mirroring, playing, or needs a PIN, and closes a few seconds after the last one leaves. Leaving it while nothing is playing also closes it. The receiver keeps running in the background either way.
+
 - Audio plays from the left sender while one is connected, otherwise from the right
 - The right side supports screen mirroring only; AirPlay video and music go to the left
 - The right side listens on the port after the configured server port

@@ -108,6 +108,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     private val _connectionCount = MutableStateFlow(0)
     val connectionCount = _connectionCount.asStateFlow()
 
+    // a sender is really using a receiver, not just looking (senders and network scans connect to ask what it can do)
+    private val _inUse = MutableStateFlow(false)
+    val inUse = _inUse.asStateFlow()
+
     private val _videoAspect = MutableStateFlow(16f / 9f)
     val videoAspect = _videoAspect.asStateFlow()
 
@@ -486,7 +490,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         val receiver = SplitReceiver(
             this,
             log = ::log,
-            onConnected = { if (shouldLaunchOnConnect()) launchMainActivity() },
+            onUse = ::_onUse,
+            onIdle = ::_onSenderGone,
             onPin = { pin -> if (pin == null) clearPin() else onDisplayPin(pin) },
         )
         // senders tell receivers apart by device id and key, so neither may be shared
@@ -631,6 +636,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _durationMs.value = 0
         _serverState.value = ServerState.STOPPED
         _connectionCount.value = 0
+        _inUse.value = false
         _clientVol = null
         _clientVolDriveEnd()
         _applyClientVol()
@@ -723,6 +729,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onVideoPlay(location: String, startPositionSeconds: Float) {
+        _onUse()
         _videoLocation.value = location
         _videoPlaySeq.value++
         _videoPollSuppressed = false
@@ -748,6 +755,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     override fun onVideoStop() = _endVideoPlayback("AirPlay Video stopped")
 
     override fun onAudioFormat(ct: Int, spf: Int, usingScreen: Boolean) {
+        _onUse()
         clearPin()
         audioRenderer.start()
         audioRenderer.setFormat(ct, spf)
@@ -766,6 +774,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _videoResolution.value = "${w.toInt()}x${h.toInt()}"
             videoRenderer.setResolution(w.toInt(), h.toInt())
             _mirroringActive.value = true
+            _onUse()
         }
         log("Video size: ${srcW}x${srcH} -> ${w}x${h}")
     }
@@ -865,10 +874,19 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onConnectionInit() {
-        val firstConnection = _connectionCount.value == 0
         _connectionCount.value++
         log("Sender connected (${_connectionCount.value})")
-        if (firstConnection && shouldLaunchOnConnect()) launchMainActivity()
+    }
+
+    val senders get() = _connectionCount.value + (_split.value?.connectionCount?.value ?: 0)
+
+    /** Something to show or play: bring the screen up, once until the last sender is gone. */
+    private fun _onUse() {
+        if (_inUse.compareAndSet(expect = false, update = true) && shouldLaunchOnConnect()) launchMainActivity()
+    }
+
+    private fun _onSenderGone() {
+        if (senders == 0) _inUse.value = false
     }
 
     override fun onConnectionDestroy() {
@@ -899,6 +917,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _refreshDacpPlayer()
             _updateMediaNotification()
         }
+        _onSenderGone()
         log("Sender disconnected (${_connectionCount.value})")
     }
 
@@ -909,6 +928,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     override fun onDisplayPin(pin: String) {
         if (_lastPin == pin) return
         _lastPin = pin
+        _onUse()
         pinCallback?.invoke(pin)
         _updateMediaNotification()
     }
@@ -956,6 +976,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onMirrorRunning(running: Boolean) {
+        if (running) _onUse()
         if (running) videoRenderer.startSession() else {
             videoRenderer.stopSession()
             _mirroringActive.value = false
